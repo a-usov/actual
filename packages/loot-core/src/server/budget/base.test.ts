@@ -69,14 +69,34 @@ describe('Base budget', () => {
     });
     await rebuild();
 
-    expect(sheet.getCellValue(february, 'from-last-month')).toBe(0);
+    expect(sheet.getCellValue(february, 'from-last-month')).toBe(8000);
     expect(sheet.getCellValue(february, 'last-month-overspent')).toBe(0);
     expect(sheet.getCellValue(february, `leftover-${foodId}`)).toBe(-1000);
+
+    await db.insertTransaction({
+      date: '2017-01-03',
+      amount: 500,
+      account: 'account',
+      category: incomeId,
+    });
+    await sheet.waitOnSpreadsheet();
+
+    expect(sheet.getCellValue(february, 'from-last-month')).toBe(8500);
+
+    await db.update('accounts', { id: 'account', offbudget: 1 });
+    await sheet.waitOnSpreadsheet();
+
+    expect(sheet.getCellValue(february, 'from-last-month')).toBe(0);
+
+    await db.update('accounts', { id: 'account', offbudget: 0 });
+    await sheet.waitOnSpreadsheet();
+
+    expect(sheet.getCellValue(february, 'from-last-month')).toBe(8500);
 
     await db.update('preferences', { id: 'budgetStartMonth', value: '' });
     await rebuild();
 
-    expect(sheet.getCellValue(february, 'from-last-month')).toBe(5000);
+    expect(sheet.getCellValue(february, 'from-last-month')).toBe(5500);
     expect(sheet.getCellValue(february, 'last-month-overspent')).toBe(0);
     expect(sheet.getCellValue(february, `leftover-${foodId}`)).toBe(2000);
   });

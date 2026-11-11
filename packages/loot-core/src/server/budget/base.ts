@@ -107,6 +107,20 @@ export function createCategory(cat, sheetName, prevSheetName, start, end) {
   }
 }
 
+function recomputeBudgetStartBalance() {
+  const { budgetStartMonth } = sheet.get().meta();
+  if (getBudgetType() === 'envelope' && budgetStartMonth) {
+    sheet
+      .get()
+      .recompute(
+        resolveName(
+          envelopeBudget.getBudgetStartSheetName(budgetStartMonth),
+          'opening-balance',
+        ),
+      );
+  }
+}
+
 function handleAccountChange(months, oldValue, newValue) {
   if (!oldValue || oldValue.offbudget !== newValue.offbudget) {
     const rows = db.runQuery<Pick<db.DbTransaction, 'category'>>(
@@ -127,26 +141,34 @@ function handleAccountChange(months, oldValue, newValue) {
           .recompute(resolveName(sheetName, 'sum-amount-' + row.category));
       });
     });
+
+    recomputeBudgetStartBalance();
   }
 }
 
 function handleTransactionChange(transaction, changedFields) {
-  if (
-    (changedFields.has('date') ||
-      changedFields.has('acct') ||
-      changedFields.has('amount') ||
-      changedFields.has('category') ||
-      changedFields.has('tombstone') ||
-      changedFields.has('isParent')) &&
-    transaction.date &&
-    transaction.category
-  ) {
+  const affectsBalance =
+    changedFields.has('date') ||
+    changedFields.has('acct') ||
+    changedFields.has('amount') ||
+    changedFields.has('tombstone') ||
+    changedFields.has('isParent');
+  const affectsCategory = affectsBalance || changedFields.has('category');
+  if (transaction.date) {
     const month = monthUtils.monthFromDate(db.fromDateRepr(transaction.date));
-    const sheetName = monthUtils.sheetForMonth(month);
+    const { budgetStartMonth } = sheet.get().meta();
+    if (affectsBalance && budgetStartMonth && month < budgetStartMonth) {
+      recomputeBudgetStartBalance();
+    }
 
-    sheet
-      .get()
-      .recompute(resolveName(sheetName, 'sum-amount-' + transaction.category));
+    if (affectsCategory && transaction.category) {
+      const sheetName = monthUtils.sheetForMonth(month);
+      sheet
+        .get()
+        .recompute(
+          resolveName(sheetName, 'sum-amount-' + transaction.category),
+        );
+    }
   }
 }
 
@@ -288,10 +310,17 @@ export async function createBudget(months) {
 
   const budgetType = getBudgetType();
   const budgetStartMonth = getBudgetStartMonth();
+  meta.budgetStartMonth = budgetStartMonth || undefined;
 
   if (budgetType === 'envelope') {
     envelopeBudget.createBudget(meta, categories, months);
   }
+  const budgetStartSheet =
+    budgetType === 'envelope' &&
+    budgetStartMonth &&
+    months.includes(budgetStartMonth)
+      ? envelopeBudget.createBudgetStart(categories, budgetStartMonth)
+      : null;
 
   // Only months that don't already exist need to be created and seeded.
   const monthsToCreate = months.filter(month => !meta.createdMonths.has(month));
@@ -329,8 +358,8 @@ export async function createBudget(months) {
     const { start, end } = monthUtils.bounds(month);
     const sheetName = monthUtils.sheetForMonth(month);
     const prevSheetName =
-      budgetType === 'envelope' && month === budgetStartMonth
-        ? meta.blankSheet
+      budgetType === 'envelope' && month === budgetStartMonth && budgetStartSheet
+        ? budgetStartSheet
         : monthUtils.sheetForMonth(monthUtils.prevMonth(month));
     const dbMonth = parseInt(month.replace('-', ''));
 
@@ -459,9 +488,10 @@ export async function rebuild() {
   });
 
   sheet.get().startCacheBarrier();
-  void sheet.loadUserBudgets(db);
-  const bounds = await createAllBudgets();
-  sheet.get().endCacheBarrier();
-
-  return bounds;
+  try {
+    void sheet.loadUserBudgets(db);
+    return await createAllBudgets();
+  } finally {
+    sheet.get().endCacheBarrier();
+  }
 }

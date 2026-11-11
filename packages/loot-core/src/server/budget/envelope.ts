@@ -13,12 +13,15 @@ function getBlankSheet(months) {
   return monthUtils.sheetForMonth(blankMonth);
 }
 
+function createEmptyCategory(cat, sheetName) {
+  sheet.get().createStatic(sheetName, `carryover-${cat.id}`, false);
+  sheet.get().createStatic(sheetName, `leftover-${cat.id}`, 0);
+  sheet.get().createStatic(sheetName, `leftover-pos-${cat.id}`, 0);
+}
+
 export function createBlankCategory(cat, months) {
   if (months.length > 0) {
-    const sheetName = getBlankSheet(months);
-    sheet.get().createStatic(sheetName, `carryover-${cat.id}`, false);
-    sheet.get().createStatic(sheetName, `leftover-${cat.id}`, 0);
-    sheet.get().createStatic(sheetName, `leftover-pos-${cat.id}`, 0);
+    createEmptyCategory(cat, getBlankSheet(months));
   }
 }
 
@@ -28,6 +31,39 @@ function createBlankMonth(categories, sheetName, months) {
   sheet.get().createStatic(sheetName, 'buffered', 0);
 
   categories.forEach(cat => createBlankCategory(cat, months));
+}
+
+export function getBudgetStartSheetName(month) {
+  return `${monthUtils.sheetForMonth(month)}-start`;
+}
+
+export function createBudgetStart(categories, month) {
+  const sheetName = getBudgetStartSheetName(month);
+  const { start } = monthUtils.bounds(month);
+
+  sheet.get().createDynamic(sheetName, 'opening-balance', {
+    initialValue: 0,
+    run: () => {
+      const rows = db.runQuery<{ amount: number }>(
+        `SELECT SUM(t.amount) AS amount
+           FROM v_transactions_internal_alive t
+           LEFT JOIN accounts a ON a.id = t.account
+          WHERE t.date < ${start} AND a.offbudget = 0`,
+        [],
+        true,
+      );
+      return rows[0]?.amount || 0;
+    },
+  });
+  sheet.get().createDynamic(sheetName, 'to-budget', {
+    initialValue: 0,
+    dependencies: ['opening-balance'],
+    run: openingBalance => openingBalance,
+  });
+  sheet.get().createStatic(sheetName, 'buffered-selected', 0);
+  categories.forEach(cat => createEmptyCategory(cat, sheetName));
+
+  return sheetName;
 }
 
 export function createCategory(cat, sheetName, prevSheetName) {
